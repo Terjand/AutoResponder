@@ -49,6 +49,7 @@ local DEFAULTS = {
     cooldown          = 300,     -- seconds before the same rule answers the same person again
     prefix            = "[Auto] ",
     blocklist         = "",      -- comma separated names that never get a reply
+    minimap = { hide = false, angle = 220 },
     channels = {
         WHISPER = true, BN_WHISPER = false, SAY = false, YELL = false,
         PARTY = false, RAID = false, GUILD = false, INSTANCE = false,
@@ -378,6 +379,7 @@ local function ShowHelp()
     print("  /ar - open the settings window")
     print("  /ar on | off | toggle - enable or disable auto replies")
     print("  /ar away - toggle 'only reply while AFK/DND'")
+    print("  /ar minimap - show or hide the minimap button")
     print("  /ar block <name> | unblock <name> - edit the block list")
     print("  /ar test <name> <message> - show what would be replied (sends nothing)")
     print("  /ar status - show current state")
@@ -398,6 +400,10 @@ local function HandleSlash(input)
     elseif cmd == "away" then
         db.onlyWhenAway = not db.onlyWhenAway
         Print("only reply while AFK/DND: " .. (db.onlyWhenAway and "yes" or "no") .. ".")
+        AR:RefreshUI()
+    elseif cmd == "minimap" then
+        db.minimap.hide = not db.minimap.hide
+        Print("minimap button " .. (db.minimap.hide and "hidden" or "shown") .. ".")
         AR:RefreshUI()
     elseif cmd == "block" or cmd == "unblock" then
         if rest == "" then Print("usage: /ar " .. cmd .. " <name>") return end
@@ -453,6 +459,7 @@ AR.lastReply = {}
 -- Overridden by Options.lua
 function AR:ToggleUI() end
 function AR:RefreshUI() end
+function AR:UpdateMinimapButton() end
 
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("ADDON_LOADED")

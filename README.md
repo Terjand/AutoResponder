@@ -13,6 +13,10 @@ A World of Warcraft: Forever addon that automatically replies to whispers and ot
 - **Channels:** whispers (default), Battle.net whispers, say, yell, party, raid, guild and instance chat. Replies are always sent as private whispers.
 - **Loop protection:** a per-person cooldown for each rule (minimum 10 seconds), a reply prefix (`[Auto] `) that is never answered, and no replies to GMs or yourself.
 
+## Minimap button
+
+A letter icon on the minimap edge: left-click opens the settings, right-click turns replies on or off, drag to move it. The icon turns grey while replies are off.
+
 ## Commands
 
 | Command | What it does |
@@ -20,6 +24,7 @@ A World of Warcraft: Forever addon that automatically replies to whispers and ot
 | `/ar` | Open the settings window (also in Options › AddOns and the addon compartment) |
 | `/ar on`, `/ar off`, `/ar toggle` | Turn auto replies on or off |
 | `/ar away` | Toggle "only reply while AFK/DND" |
+| `/ar minimap` | Show or hide the minimap button |
 | `/ar block <name>`, `/ar unblock <name>` | Edit the never-reply list |
 | `/ar test <name> <message>` | Show what would be replied, without sending anything |
 | `/ar status` | Show the current state |

@@ -134,7 +134,9 @@ local function RefreshGeneral()
 end
 
 function AR:RefreshUI()
-    if not frame or not self.db then return end
+    if not self.db then return end
+    self:UpdateMinimapButton()
+    if not frame then return end
     if selected > #self.db.rules then selected = #self.db.rules end
     if selected < 1 then selected = 1 end
     RefreshGeneral()
@@ -161,17 +163,22 @@ local function BuildGeneral(f)
         { "Ignore people in my party/raid", "ignoreGroup" },
         { "Tell me in chat when a reply is sent", "notify" },
     }
+    local minimapCheck = Check(f, "Show minimap button", x, -50 - #checks * 24,
+        function() return not db().minimap.hide end,
+        function(v) db().minimap.hide = not v; AR:UpdateMinimapButton() end,
+        "Also: /ar minimap")
+    generalWidgets[#generalWidgets + 1] = minimapCheck
     local y = -50
     for _, c in ipairs(checks) do
         local key = c[2]
         generalWidgets[#generalWidgets + 1] = Check(f, c[1], x, y,
             function() return db()[key] end,
-            function(v) db()[key] = v; RefreshList() end,
+            function(v) db()[key] = v; RefreshList(); AR:UpdateMinimapButton() end,
             c[3])
         y = y - 24
     end
 
-    y = y - 8
+    y = y - 24 - 8
     generalWidgets[#generalWidgets + 1] = Edit(f, "Cooldown per person (seconds)", x, y, 60,
         function() return tostring(db().cooldown or 300) end,
         function(v) db().cooldown = tonumber(v) or 0 end,
@@ -328,7 +335,7 @@ local function CreateMainFrame()
         local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
         close:SetPoint("TOPRIGHT", -4, -4)
     end
-    f:SetSize(740, 500)
+    f:SetSize(740, 524)
     f:SetPoint("CENTER")
     f:SetFrameStrata("DIALOG")
     f:SetMovable(true)
