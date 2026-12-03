@@ -3,6 +3,7 @@
 ## Notes: Configurable automatic replies to whispers and chat messages, with per-person, per-keyword and friend/guild filters.
 ## Version: @project-version@
 ## SavedVariables: AutoResponderDB
+## OptionalDeps: EllesmereUI
 ## IconTexture: Interface\Icons\INV_Letter_15
 ## AddonCompartmentFunc: AutoResponder_OnAddonCompartmentClick
 ## X-Wago-ID: rNkgojNa

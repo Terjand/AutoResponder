@@ -298,6 +298,14 @@ function AR:Evaluate(info, dryRun)
     return nil, lastReason
 end
 
+-- Dry run for the test page and /ar test: returns rule, fullReply or nil, reason.
+function AR:Test(name, msg)
+    local info = { msg = msg, name = name, shortName = name:match("^([^%-]+)") or name, ids = { name } }
+    local rule, result = self:Evaluate(info, true)
+    if rule then return rule, (self.db.prefix or "") .. result end
+    return nil, result
+end
+
 function AR:Send(info, text)
     text = Utf8Truncate((self.db.prefix or "") .. text, MAX_MESSAGE_BYTES)
 
@@ -423,10 +431,9 @@ local function HandleSlash(input)
     elseif cmd == "test" then
         local name, msg = rest:match("^(%S+)%s+(.+)$")
         if not name then Print("usage: /ar test <name> <message>") return end
-        local info = { msg = msg, name = name, shortName = name:match("^([^%-]+)") or name, ids = { name } }
-        local rule, result = AR:Evaluate(info, true)
+        local rule, result = AR:Test(name, msg)
         if rule then
-            Print(("rule \"%s\" would reply: %s%s"):format(rule.name, db.prefix or "", result))
+            Print(("rule \"%s\" would reply: %s"):format(rule.name, result))
         else
             Print("no reply, because " .. result .. ".")
         end

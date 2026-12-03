@@ -1,231 +1,526 @@
--- AutoResponder settings window.
+-- AutoResponder settings window: a flat, dark, sidebar-based design.
 local ADDON_NAME, ns = ...
 local AR = ns.AR
 
-local frame
-local selected = 1
-local generalWidgets = {}
-local editor = {}
-local ruleButtons = {}
-
 ---------------------------------------------------------------------------
--- Widget helpers
+-- Style
 ---------------------------------------------------------------------------
 
-local function AddTooltip(widget, text)
-    if not text then return end
-    widget:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText(text, 1, 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    widget:SetScript("OnLeave", GameTooltip_Hide)
+local C = {
+    bg          = { 0.069, 0.058, 0.047, 0.97 },
+    sidebar     = { 0.048, 0.040, 0.032, 1 },
+    line        = { 1, 1, 1, 0.06 },
+    text        = { 1, 1, 1, 0.92 },
+    dim         = { 1, 1, 1, 0.53 },
+    faint       = { 1, 1, 1, 0.38 },
+    accent      = { 12 / 255, 210 / 255, 157 / 255 },
+    input       = { 0.030, 0.023, 0.018, 0.75 },
+    inputLine   = { 1, 1, 1, 0.12 },
+    button      = { 0.110, 0.099, 0.089, 0.95 },
+    buttonHover = { 0.150, 0.136, 0.122, 1 },
+    switchOff   = { 0.267, 0.267, 0.267 },
+    danger      = { 1, 0.42, 0.42 },
+}
+
+local WHITE = "Interface\\Buttons\\WHITE8x8"
+local CIRCLE_MASK = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
+
+local SIDEBAR_W = 190
+local WIN_W, WIN_H = 820, 660
+local PAD = 28
+local CONTENT_W = WIN_W - SIDEBAR_W - PAD * 2
+
+local MODE_SHORT = {
+    contains = "Contains", word = "Whole word", exact = "Exact",
+    startswith = "Starts with", pattern = "Lua pattern",
+}
+
+local FONT = "Fonts\\ARIALN.TTF"
+local function ResolveFont()
+    -- Use EllesmereUI's font when it is installed, through its public API.
+    if EllesmereUI and EllesmereUI.GetFontPath then
+        local ok, path = pcall(EllesmereUI.GetFontPath)
+        if ok and type(path) == "string" and path ~= "" then FONT = path end
+    end
 end
 
-local function Header(parent, text, x, y)
-    local fs = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    fs:SetPoint("TOPLEFT", x, y)
-    fs:SetText(text)
+---------------------------------------------------------------------------
+-- Primitive helpers
+---------------------------------------------------------------------------
+
+local function Fill(frame, color, layer, sublevel)
+    local t = frame:CreateTexture(nil, layer or "BACKGROUND", nil, sublevel or 0)
+    t:SetColorTexture(color[1], color[2], color[3], color[4] or 1)
+    t:SetAllPoints()
+    return t
+end
+
+local function Border(frame, color)
+    local edges = {}
+    local specs = {
+        { "TOPLEFT", "TOPRIGHT", false }, { "BOTTOMLEFT", "BOTTOMRIGHT", false },
+        { "TOPLEFT", "BOTTOMLEFT", true }, { "TOPRIGHT", "BOTTOMRIGHT", true },
+    }
+    for i, s in ipairs(specs) do
+        local t = frame:CreateTexture(nil, "BORDER")
+        t:SetPoint(s[1])
+        t:SetPoint(s[2])
+        if s[3] then t:SetWidth(1) else t:SetHeight(1) end
+        edges[i] = t
+    end
+    function edges:SetColor(r, g, b, a)
+        for i = 1, 4 do self[i]:SetColorTexture(r, g, b, a) end
+    end
+    edges:SetColor(color[1], color[2], color[3], color[4] or 1)
+    return edges
+end
+
+local function Text(parent, size, color, layer)
+    local fs = parent:CreateFontString(nil, layer or "OVERLAY")
+    fs:SetFont(FONT, size, "")
+    fs:SetShadowColor(0, 0, 0, 0.8)
+    fs:SetShadowOffset(1, -1)
+    fs:SetTextColor(color[1], color[2], color[3], color[4] or 1)
+    fs:SetJustifyH("LEFT")
+    fs:SetWordWrap(false)
     return fs
 end
 
-local function Check(parent, label, x, y, getter, setter, tooltip)
-    local cb = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
-    cb:SetSize(24, 24)
-    cb:SetPoint("TOPLEFT", x, y)
-    local fs = cb:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    fs:SetPoint("LEFT", cb, "RIGHT", 2, 0)
-    fs:SetText(label)
-    cb:SetScript("OnClick", function(self) setter(self:GetChecked() and true or false) end)
-    cb.Refresh = function() cb:SetChecked(getter() and true or false) end
-    AddTooltip(cb, tooltip)
-    return cb
+local function Circle(parent, layer, size)
+    local t = parent:CreateTexture(nil, layer)
+    t:SetTexture(WHITE)
+    t:SetSize(size, size)
+    local mask = parent:CreateMaskTexture()
+    mask:SetTexture(CIRCLE_MASK, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    mask:SetAllPoints(t)
+    t:AddMaskTexture(mask)
+    return t
 end
 
-local function Edit(parent, label, x, y, width, getter, setter, tooltip)
-    local lbl = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+local function AccentGlow(parent)
+    local t = parent:CreateTexture(nil, "BACKGROUND", nil, 2)
+    t:SetTexture(WHITE)
+    t:SetGradient("HORIZONTAL",
+        CreateColor(C.accent[1], C.accent[2], C.accent[3], 0.16),
+        CreateColor(C.accent[1], C.accent[2], C.accent[3], 0))
+    return t
+end
+
+---------------------------------------------------------------------------
+-- Widgets
+---------------------------------------------------------------------------
+
+-- Pill switch with a sliding knob.
+local function Switch(parent, onChange)
+    local W, H, KNOB = 38, 20, 14
+    local s = CreateFrame("Button", nil, parent)
+    s:SetSize(W, H)
+
+    local left = Circle(s, "ARTWORK", H); left:SetPoint("LEFT")
+    local right = Circle(s, "ARTWORK", H); right:SetPoint("RIGHT")
+    local mid = s:CreateTexture(nil, "ARTWORK")
+    mid:SetTexture(WHITE)
+    mid:SetPoint("TOPLEFT", H / 2, 0)
+    mid:SetPoint("BOTTOMRIGHT", -H / 2, 0)
+    local knob = Circle(s, "OVERLAY", KNOB)
+
+    s.pos, s.target, s.value = 0, 0, false
+
+    local function Apply()
+        local p = s.pos
+        local r = C.switchOff[1] + (C.accent[1] - C.switchOff[1]) * p
+        local g = C.switchOff[2] + (C.accent[2] - C.switchOff[2]) * p
+        local b = C.switchOff[3] + (C.accent[3] - C.switchOff[3]) * p
+        local a = 0.65 + 0.15 * p
+        left:SetVertexColor(r, g, b, a)
+        right:SetVertexColor(r, g, b, a)
+        mid:SetVertexColor(r, g, b, a)
+        knob:SetVertexColor(1, 1, 1, 0.5 + 0.5 * p)
+        knob:ClearAllPoints()
+        knob:SetPoint("LEFT", 3 + p * (W - KNOB - 6), 0)
+    end
+
+    local function Animate(self, elapsed)
+        local step = elapsed * 8
+        if self.pos < self.target then
+            self.pos = math.min(self.target, self.pos + step)
+        else
+            self.pos = math.max(self.target, self.pos - step)
+        end
+        Apply()
+        if self.pos == self.target then self:SetScript("OnUpdate", nil) end
+    end
+
+    function s:SetValue(v, instant)
+        v = v and true or false
+        if v == self.value then return end -- keep a running slide animation
+        self.value = v
+        self.target = self.value and 1 or 0
+        if instant then
+            self.pos = self.target
+            self:SetScript("OnUpdate", nil)
+            Apply()
+        else
+            self:SetScript("OnUpdate", Animate)
+        end
+    end
+
+    s:SetScript("OnClick", function(self)
+        self:SetValue(not self.value)
+        onChange(self.value)
+    end)
+    Apply()
+    return s
+end
+
+-- A full-width settings row: label, optional description, switch on the right.
+local function ToggleRow(parent, y, index, label, desc, getter, setter)
+    local h = desc and 52 or 40
+    local row = CreateFrame("Button", nil, parent)
+    row:SetPoint("TOPLEFT", 0, y)
+    row:SetSize(CONTENT_W, h)
+    Fill(row, { 0, 0, 0, (index % 2 == 1) and 0.12 or 0.22 })
+    local hover = Fill(row, { 1, 1, 1, 0.03 }, "BACKGROUND", 1)
+    hover:Hide()
+
+    local lbl = Text(row, 14, C.text)
+    lbl:SetText(label)
+    if desc then
+        lbl:SetPoint("TOPLEFT", 16, -10)
+        local d = Text(row, 12, C.dim)
+        d:SetPoint("TOPLEFT", lbl, "BOTTOMLEFT", 0, -5)
+        d:SetPoint("RIGHT", -80, 0)
+        d:SetText(desc)
+    else
+        lbl:SetPoint("LEFT", 16, 0)
+    end
+
+    local sw = Switch(row, setter)
+    sw:SetPoint("RIGHT", -16, 0)
+
+    row:SetScript("OnClick", function() sw:Click() end)
+    row:SetScript("OnEnter", function() hover:Show() end)
+    row:SetScript("OnLeave", function() hover:Hide() end)
+    row.Refresh = function() sw:SetValue(getter(), true) end
+    return row, h
+end
+
+local function SectionHeader(parent, text, y)
+    local fs = Text(parent, 11, C.faint)
+    fs:SetPoint("TOPLEFT", 0, y)
+    fs:SetText(text:upper())
+    local line = parent:CreateTexture(nil, "BACKGROUND")
+    line:SetColorTexture(C.line[1], C.line[2], C.line[3], C.line[4])
+    line:SetHeight(1)
+    line:SetPoint("LEFT", fs, "RIGHT", 10, 0)
+    line:SetPoint("RIGHT", parent, "RIGHT", 0, 0)
+    return fs, 26
+end
+
+local function FieldLabel(parent, x, y, label, hint)
+    local lbl = Text(parent, 13, C.text)
     lbl:SetPoint("TOPLEFT", x, y)
     lbl:SetText(label)
-    local eb = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
-    eb:SetSize(width, 20)
-    eb:SetPoint("TOPLEFT", lbl, "BOTTOMLEFT", 6, -2)
+    if hint then
+        local h = Text(parent, 12, C.faint)
+        h:SetPoint("LEFT", lbl, "RIGHT", 8, 0)
+        h:SetText(hint)
+    end
+    return lbl
+end
+
+-- Single-line text input with a label above it.
+local function Input(parent, x, y, width, label, hint, getter, setter, placeholder)
+    local lbl = FieldLabel(parent, x, y, label, hint)
+
+    local box = CreateFrame("Frame", nil, parent)
+    box:SetPoint("TOPLEFT", lbl, "BOTTOMLEFT", 0, -6)
+    box:SetSize(width, 28)
+    Fill(box, C.input)
+    local border = Border(box, C.inputLine)
+
+    local eb = CreateFrame("EditBox", nil, box)
+    eb:SetPoint("TOPLEFT", 10, 0)
+    eb:SetPoint("BOTTOMRIGHT", -10, 0)
+    eb:SetFont(FONT, 13, "")
+    eb:SetTextColor(C.text[1], C.text[2], C.text[3], C.text[4])
     eb:SetAutoFocus(false)
+
+    local ph = Text(box, 13, C.faint)
+    ph:SetPoint("LEFT", 10, 0)
+    ph:SetText(placeholder or "")
+
+    local function UpdatePlaceholder()
+        ph:SetShown(eb:GetText() == "" and not eb:HasFocus())
+    end
+
     eb:SetScript("OnEscapePressed", eb.ClearFocus)
     eb:SetScript("OnEnterPressed", eb.ClearFocus)
-    eb:SetScript("OnTextChanged", function(self, userInput)
-        if userInput then setter(self:GetText()) end
+    eb:SetScript("OnEditFocusGained", function()
+        border:SetColor(C.accent[1], C.accent[2], C.accent[3], 0.8)
+        UpdatePlaceholder()
     end)
-    eb.Refresh = function() eb:SetText(getter() or "") eb:SetCursorPosition(0) end
-    AddTooltip(eb, tooltip)
+    eb:SetScript("OnEditFocusLost", function()
+        border:SetColor(C.inputLine[1], C.inputLine[2], C.inputLine[3], C.inputLine[4])
+        UpdatePlaceholder()
+    end)
+    eb:SetScript("OnTextChanged", function(self, userInput)
+        UpdatePlaceholder()
+        if userInput and setter then setter(self:GetText()) end
+    end)
+    box:EnableMouse(true)
+    box:SetScript("OnMouseDown", function() eb:SetFocus() end)
+
+    eb.Refresh = function()
+        if getter then
+            eb:SetText(getter() or "")
+            eb:SetCursorPosition(0)
+        end
+        UpdatePlaceholder()
+    end
     eb.label = lbl
+    eb.box = box
     return eb
 end
 
-local function Button(parent, text, width, onClick)
-    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-    b:SetSize(width, 22)
-    b:SetText(text)
+local function Btn(parent, text, width, onClick, primary)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetSize(width, 28)
+    local base = primary and { C.accent[1], C.accent[2], C.accent[3], 0.85 } or C.button
+    local hoverC = primary and { C.accent[1], C.accent[2], C.accent[3], 1 } or C.buttonHover
+    local bg = Fill(b, base)
+    Border(b, primary and { C.accent[1], C.accent[2], C.accent[3], 1 } or { 1, 1, 1, 0.08 })
+    local fs = Text(b, 13, primary and { 0.04, 0.04, 0.04, 1 } or C.text)
+    if primary then fs:SetShadowOffset(0, 0) end
+    fs:SetPoint("CENTER")
+    fs:SetJustifyH("CENTER")
+    fs:SetText(text)
+    b.label = fs
+    b:SetScript("OnEnter", function(self)
+        if self:IsEnabled() then bg:SetColorTexture(hoverC[1], hoverC[2], hoverC[3], hoverC[4] or 1) end
+        if self.dangerHover and self:IsEnabled() then fs:SetTextColor(C.danger[1], C.danger[2], C.danger[3]) end
+    end)
+    b:SetScript("OnLeave", function()
+        bg:SetColorTexture(base[1], base[2], base[3], base[4] or 1)
+        if b.dangerHover then fs:SetTextColor(C.text[1], C.text[2], C.text[3], C.text[4]) end
+    end)
     b:SetScript("OnClick", onClick)
+    function b:SetActive(on)
+        self:SetEnabled(on)
+        self:SetAlpha(on and 1 or 0.4)
+    end
     return b
 end
 
+-- Segmented control: a row of options where exactly one is selected.
+local function Segmented(parent, x, y, width, options, onSelect)
+    local box = CreateFrame("Frame", nil, parent)
+    box:SetPoint("TOPLEFT", x, y)
+    box:SetSize(width, 30)
+    Fill(box, C.input)
+    Border(box, C.inputLine)
+
+    local segW = width / #options
+    local segs = {}
+    for i, opt in ipairs(options) do
+        local s = CreateFrame("Button", nil, box)
+        s:SetPoint("TOPLEFT", (i - 1) * segW + 2, -2)
+        s:SetSize(segW - 4, 26)
+        s.bg = Fill(s, { C.accent[1], C.accent[2], C.accent[3], 0.85 })
+        s.text = Text(s, 13, C.dim)
+        s.text:SetPoint("CENTER")
+        s.text:SetJustifyH("CENTER")
+        s.text:SetText(opt.label)
+        s.value = opt.value
+        s:SetScript("OnClick", function() onSelect(opt.value) end)
+        s:SetScript("OnEnter", function(self) if not self.selected then self.text:SetTextColor(1, 1, 1, 0.92) end end)
+        s:SetScript("OnLeave", function(self) if not self.selected then self.text:SetTextColor(C.dim[1], C.dim[2], C.dim[3], C.dim[4]) end end)
+        segs[i] = s
+    end
+
+    function box:SetValue(value)
+        for _, s in ipairs(segs) do
+            s.selected = (s.value == value)
+            s.bg:SetShown(s.selected)
+            if s.selected then
+                s.text:SetTextColor(0.04, 0.04, 0.04, 1)
+                s.text:SetShadowOffset(0, 0)
+            else
+                s.text:SetTextColor(C.dim[1], C.dim[2], C.dim[3], C.dim[4])
+                s.text:SetShadowOffset(1, -1)
+            end
+        end
+    end
+    return box
+end
+
 ---------------------------------------------------------------------------
--- Refreshing
+-- Window state
 ---------------------------------------------------------------------------
+
+local frame
+local selected = 1
+local pages = {}
+local navButtons = {}
+local refreshers = {}   -- functions run by AR:RefreshUI
+local currentPage = "rules"
+
+local function AddRefresher(fn) refreshers[#refreshers + 1] = fn end
 
 local function CurrentRule()
     return AR.db.rules[selected]
 end
 
-local function RuleLabel(index, rule)
-    local state = rule.enabled and "|cff00ff00on|r " or "|cff888888off|r"
-    local kw = (rule.keywords and rule.keywords ~= "") and rule.keywords or "any message"
-    local who = (rule.senders and rule.senders ~= "") and (" | " .. rule.senders) or ""
-    return ("%d. %s  %s  |cffaaaaaa(%s%s)|r"):format(index, state, rule.name or "?", kw, who)
+local function ShowPage(key)
+    currentPage = key
+    for k, page in pairs(pages) do page:SetShown(k == key) end
+    for _, b in ipairs(navButtons) do b:SetActive(b.key == key) end
 end
 
-local function RefreshList()
-    if not frame then return end
-    local rules = AR.db.rules
-    local child = frame.listChild
-    for i, rule in ipairs(rules) do
-        local b = ruleButtons[i]
-        if not b then
-            b = CreateFrame("Button", nil, child)
-            b:SetSize(child:GetWidth(), 20)
-            b:SetPoint("TOPLEFT", 0, -(i - 1) * 20)
-            b.bg = b:CreateTexture(nil, "BACKGROUND")
-            b.bg:SetAllPoints()
-            b.bg:SetColorTexture(0.2, 0.5, 1, 0.35)
-            b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-            b.text = b:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-            b.text:SetPoint("LEFT", 4, 0)
-            b.text:SetPoint("RIGHT", -4, 0)
-            b.text:SetJustifyH("LEFT")
-            b.text:SetWordWrap(false)
-            b:SetScript("OnClick", function(self)
-                selected = self.index
-                AR:RefreshUI()
-            end)
-            ruleButtons[i] = b
-        end
-        b.index = i
-        b.text:SetText(RuleLabel(i, rule))
-        b.bg:SetShown(i == selected)
-        b:Show()
+local function NewPage(key, title, subtitle)
+    local page = CreateFrame("Frame", nil, frame.content)
+    page:SetAllPoints()
+    page:Hide()
+    local t = Text(page, 20, C.text)
+    t:SetPoint("TOPLEFT", PAD, -24)
+    t:SetText(title)
+    if subtitle then
+        local s = Text(page, 13, C.dim)
+        s:SetPoint("TOPLEFT", PAD, -52)
+        s:SetText(subtitle)
     end
-    for i = #rules + 1, #ruleButtons do ruleButtons[i]:Hide() end
-    child:SetHeight(math.max(#rules * 20, 1))
+    local body = CreateFrame("Frame", nil, page)
+    body:SetPoint("TOPLEFT", PAD, -86)
+    body:SetPoint("BOTTOMRIGHT", -PAD, PAD)
+    pages[key] = page
+    return body
 end
 
-local function RefreshEditor()
-    if not frame then return end
-    local rule = CurrentRule()
-    frame.editor:SetShown(rule ~= nil)
-    frame.noRules:SetShown(rule == nil)
-    if not rule then return end
-    for _, w in pairs(editor) do
-        if w.Refresh then w.Refresh() end
+local function AddToggleRows(body, y, rows)
+    for i, r in ipairs(rows) do
+        local row, h = ToggleRow(body, y, i, r.label, r.desc, r.get, r.set)
+        AddRefresher(row.Refresh)
+        y = y - h
     end
+    return y
 end
 
-local function RefreshGeneral()
-    for _, w in ipairs(generalWidgets) do w.Refresh() end
-end
-
-function AR:RefreshUI()
-    if not self.db then return end
-    self:UpdateMinimapButton()
-    if not frame then return end
-    if selected > #self.db.rules then selected = #self.db.rules end
-    if selected < 1 then selected = 1 end
-    RefreshGeneral()
-    RefreshList()
-    RefreshEditor()
-end
-
----------------------------------------------------------------------------
--- Building the window
----------------------------------------------------------------------------
-
-local function BuildGeneral(f)
-    local db = function() return AR.db end
-    local x = 16
-    Header(f, "General", x, -32)
-
-    local checks = {
-        { "Enabled", "enabled", "Turn all automatic replies on or off. Also: /ar on, /ar off" },
-        { "Only reply while I'm AFK or DND", "onlyWhenAway", "Stay silent unless you are flagged AFK or DND (/afk, /dnd)." },
-        { "Don't reply while I'm in combat", "skipInCombat" },
-        { "Ignore people on my friends list", "ignoreFriends" },
-        { "Ignore Battle.net friends", "ignoreBNetFriends", "Also blocks all Battle.net whispers, since those always come from Battle.net friends." },
-        { "Ignore guild members", "ignoreGuild" },
-        { "Ignore people in my party/raid", "ignoreGroup" },
-        { "Tell me in chat when a reply is sent", "notify" },
+local function DBToggle(label, key, desc)
+    return {
+        label = label, desc = desc,
+        get = function() return AR.db[key] end,
+        set = function(v) AR.db[key] = v; AR:RefreshUI() end,
     }
-    local minimapCheck = Check(f, "Show minimap button", x, -50 - #checks * 24,
-        function() return not db().minimap.hide end,
-        function(v) db().minimap.hide = not v; AR:UpdateMinimapButton() end,
-        "Also: /ar minimap")
-    generalWidgets[#generalWidgets + 1] = minimapCheck
-    local y = -50
-    for _, c in ipairs(checks) do
-        local key = c[2]
-        generalWidgets[#generalWidgets + 1] = Check(f, c[1], x, y,
-            function() return db()[key] end,
-            function(v) db()[key] = v; RefreshList(); AR:UpdateMinimapButton() end,
-            c[3])
-        y = y - 24
-    end
-
-    y = y - 24 - 8
-    generalWidgets[#generalWidgets + 1] = Edit(f, "Cooldown per person (seconds)", x, y, 60,
-        function() return tostring(db().cooldown or 300) end,
-        function(v) db().cooldown = tonumber(v) or 0 end,
-        "How long before the same rule will answer the same person again. Minimum 10 seconds, to avoid reply loops with other auto-responders.")
-    generalWidgets[#generalWidgets + 1] = Edit(f, "Reply prefix", x + 150, y, 110,
-        function() return db().prefix end,
-        function(v) db().prefix = v end,
-        "Added in front of every reply so people know it is automatic. Incoming messages starting with this prefix are never answered.")
-
-    y = y - 54
-    Header(f, "Listen to", x, y)
-    y = y - 18
-    for i, ch in ipairs(AR.CHANNELS) do
-        local col = (i - 1) % 2
-        local row = math.floor((i - 1) / 2)
-        local key = ch.key
-        generalWidgets[#generalWidgets + 1] = Check(f, ch.label, x + col * 140, y - row * 22,
-            function() return db().channels[key] end,
-            function(v) db().channels[key] = v end,
-            key ~= "WHISPER" and key ~= "BN_WHISPER" and "Replies are always sent as a private whisper, never to the channel itself." or nil)
-    end
-
-    y = y - 4 * 22 - 12
-    generalWidgets[#generalWidgets + 1] = Edit(f, "Never reply to (comma separated)", x, y, 270,
-        function() return db().blocklist end,
-        function(v) db().blocklist = v end,
-        "Names here never get an auto-reply, whatever the rules say. Use Name or Name-Realm (or a BattleTag like Name#1234).\nAlso: /ar block <name>")
 end
 
-local function BuildRules(f)
-    local x = 320
-    Header(f, "Rules  |cffaaaaaa(checked top to bottom, first match replies)|r", x, -32)
+---------------------------------------------------------------------------
+-- Rules page
+---------------------------------------------------------------------------
 
-    local scroll = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", x, -52)
-    scroll:SetSize(390, 140)
+local ROW_H, LIST_ROWS = 28, 6
+
+local function RuleDetail(rule)
+    local parts = {}
+    parts[#parts + 1] = (rule.keywords and rule.keywords ~= "") and rule.keywords or "any message"
+    if rule.keywords and rule.keywords ~= "" then parts[#parts + 1] = MODE_SHORT[rule.matchMode or "contains"] end
+    if rule.senders and rule.senders ~= "" then parts[#parts + 1] = "only " .. rule.senders end
+    return table.concat(parts, "  ·  ")
+end
+
+local function BuildRulesPage()
+    local body = NewPage("rules", "Rules", "Checked from top to bottom. The first rule that matches sends its reply.")
+
+    -- Rule list
+    local listBox = CreateFrame("Frame", nil, body)
+    listBox:SetPoint("TOPLEFT")
+    listBox:SetSize(CONTENT_W, ROW_H * LIST_ROWS + 2)
+    Fill(listBox, { 0, 0, 0, 0.25 })
+    Border(listBox, C.line)
+
+    local scroll = CreateFrame("ScrollFrame", nil, listBox)
+    scroll:SetPoint("TOPLEFT", 1, -1)
+    scroll:SetPoint("BOTTOMRIGHT", -1, 1)
     local child = CreateFrame("Frame", nil, scroll)
-    child:SetSize(390, 1)
+    child:SetSize(CONTENT_W - 2, 1)
     scroll:SetScrollChild(child)
-    f.listChild = child
+    scroll:EnableMouseWheel(true)
+    scroll:SetScript("OnMouseWheel", function(self, delta)
+        local maxScroll = math.max(0, child:GetHeight() - self:GetHeight())
+        self:SetVerticalScroll(math.max(0, math.min(maxScroll, self:GetVerticalScroll() - delta * ROW_H)))
+    end)
 
-    local listBg = f:CreateTexture(nil, "BACKGROUND")
-    listBg:SetPoint("TOPLEFT", scroll, -4, 4)
-    listBg:SetPoint("BOTTOMRIGHT", scroll, 4, -4)
-    listBg:SetColorTexture(0, 0, 0, 0.35)
+    local empty = Text(listBox, 13, C.faint)
+    empty:SetPoint("CENTER")
+    empty:SetText("No rules yet. Click \"New rule\" to add one.")
 
-    local function move(delta)
+    local rows = {}
+    local function GetRow(i)
+        if rows[i] then return rows[i] end
+        local r = CreateFrame("Button", nil, child)
+        r:SetSize(CONTENT_W - 2, ROW_H)
+        r:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_H)
+        r.stripe = Fill(r, { 0, 0, 0, (i % 2 == 1) and 0.1 or 0.2 })
+        r.hover = Fill(r, { 1, 1, 1, 0.03 }, "BACKGROUND", 1)
+        r.hover:Hide()
+        r.glow = AccentGlow(r)
+        r.glow:SetAllPoints()
+        r.bar = r:CreateTexture(nil, "ARTWORK")
+        r.bar:SetColorTexture(C.accent[1], C.accent[2], C.accent[3], 1)
+        r.bar:SetPoint("TOPLEFT")
+        r.bar:SetPoint("BOTTOMLEFT")
+        r.bar:SetWidth(3)
+        r.dot = Circle(r, "ARTWORK", 8)
+        r.dot:SetPoint("LEFT", 14, 0)
+        r.name = Text(r, 14, C.text)
+        r.name:SetPoint("LEFT", 30, 0)
+        r.name:SetWidth(170)
+        r.detail = Text(r, 12, C.dim)
+        r.detail:SetPoint("LEFT", 210, 0)
+        r.detail:SetPoint("RIGHT", -12, 0)
+        r:SetScript("OnClick", function(self)
+            selected = self.index
+            AR:RefreshUI()
+        end)
+        r:SetScript("OnEnter", function(self) self.hover:Show() end)
+        r:SetScript("OnLeave", function(self) self.hover:Hide() end)
+        rows[i] = r
+        return r
+    end
+
+    AddRefresher(function()
+        local rules = AR.db.rules
+        for i, rule in ipairs(rules) do
+            local r = GetRow(i)
+            r.index = i
+            r.name:SetText(rule.name ~= "" and rule.name or "(unnamed)")
+            r.name:SetAlpha(rule.enabled and 1 or 0.5)
+            r.detail:SetText(RuleDetail(rule))
+            if rule.enabled then
+                r.dot:SetVertexColor(C.accent[1], C.accent[2], C.accent[3], 1)
+            else
+                r.dot:SetVertexColor(1, 1, 1, 0.25)
+            end
+            r.bar:SetShown(i == selected)
+            r.glow:SetShown(i == selected)
+            r:Show()
+        end
+        for i = #rules + 1, #rows do rows[i]:Hide() end
+        child:SetHeight(math.max(#rules * ROW_H, 1))
+        empty:SetShown(#rules == 0)
+    end)
+
+    -- Toolbar
+    local toolbarY = -(ROW_H * LIST_ROWS + 2) - 12
+    local newBtn = Btn(body, "+  New rule", 120, function()
+        table.insert(AR.db.rules, AR:NewRule())
+        selected = #AR.db.rules
+        AR:RefreshUI()
+        local maxScroll = math.max(0, child:GetHeight() - scroll:GetHeight())
+        scroll:SetVerticalScroll(maxScroll)
+    end, true)
+    newBtn:SetPoint("TOPLEFT", 0, toolbarY)
+
+    local function Move(delta)
         local rules = AR.db.rules
         local target = selected + delta
         if not rules[selected] or not rules[target] then return end
@@ -234,110 +529,299 @@ local function BuildRules(f)
         AR:RefreshUI()
     end
 
-    local newBtn = Button(f, "New", 70, function()
-        table.insert(AR.db.rules, AR:NewRule())
-        selected = #AR.db.rules
-        AR:RefreshUI()
-    end)
-    newBtn:SetPoint("TOPLEFT", x - 4, -202)
-    local delBtn = Button(f, "Delete", 70, function()
+    local delBtn = Btn(body, "Delete", 90, function()
         if CurrentRule() then
             table.remove(AR.db.rules, selected)
             AR:RefreshUI()
         end
     end)
-    delBtn:SetPoint("LEFT", newBtn, "RIGHT", 4, 0)
-    local upBtn = Button(f, "Move up", 80, function() move(-1) end)
-    upBtn:SetPoint("LEFT", delBtn, "RIGHT", 4, 0)
-    local downBtn = Button(f, "Move down", 90, function() move(1) end)
-    downBtn:SetPoint("LEFT", upBtn, "RIGHT", 4, 0)
+    delBtn.dangerHover = true
+    delBtn:SetPoint("TOPRIGHT", 0, toolbarY)
+    local downBtn = Btn(body, "Move down", 100, function() Move(1) end)
+    downBtn:SetPoint("RIGHT", delBtn, "LEFT", -6, 0)
+    local upBtn = Btn(body, "Move up", 90, function() Move(-1) end)
+    upBtn:SetPoint("RIGHT", downBtn, "LEFT", -6, 0)
 
-    -- Editor for the selected rule
-    local ed = CreateFrame("Frame", nil, f)
-    ed:SetPoint("TOPLEFT", 0, 0)
-    ed:SetPoint("BOTTOMRIGHT", 0, 0)
-    f.editor = ed
+    AddRefresher(function()
+        local n = #AR.db.rules
+        delBtn:SetActive(n > 0)
+        upBtn:SetActive(selected > 1)
+        downBtn:SetActive(selected < n)
+    end)
 
-    f.noRules = f:CreateFontString(nil, "ARTWORK", "GameFontDisable")
-    f.noRules:SetPoint("TOPLEFT", x, -250)
-    f.noRules:SetText("No rules yet. Click \"New\" to add one.")
+    -- Editor
+    local editor = CreateFrame("Frame", nil, body)
+    editor:SetPoint("TOPLEFT", 0, toolbarY - 44)
+    editor:SetPoint("BOTTOMRIGHT")
+    SectionHeader(editor, "Selected rule", 0)
 
     local function field(key) return function() local r = CurrentRule() return r and r[key] end end
-    local function setField(key, refreshList)
+    local function setField(key)
         return function(v)
             local r = CurrentRule()
             if r then r[key] = v end
-            if refreshList then RefreshList() end
+            AR:RefreshUI()
         end
     end
 
-    Header(ed, "Selected rule", x, -236)
+    local inputs = {}
+    inputs[#inputs + 1] = Input(editor, 0, -26, 300, "Name", nil, field("name"), setField("name"))
 
-    editor.name = Edit(ed, "Name", x, -256, 230, field("name"), setField("name", true))
-    editor.enabled = Check(ed, "Rule enabled", x + 260, -272, field("enabled"), setField("enabled", true))
-
-    editor.keywords = Edit(ed, "Keywords  |cffaaaaaa(comma separated, empty = any message)|r", x, -300, 380,
-        field("keywords"), setField("keywords", true),
-        "Examples:\n  inv, invite\n  wts, selling\nNot case sensitive (except in Lua pattern mode).")
-
-    local modeLbl = ed:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    modeLbl:SetPoint("TOPLEFT", x, -344)
-    modeLbl:SetText("How keywords are matched")
-    local modeBtn = Button(ed, "", 300, function()
+    local enabledLbl = FieldLabel(editor, 330, -26, "Enabled")
+    local enabledSwitch = Switch(editor, function(v)
         local r = CurrentRule()
-        if not r then return end
-        local modes = AR.MATCH_MODES
-        local nextIndex = 1
-        for i, m in ipairs(modes) do
-            if m == (r.matchMode or "contains") then nextIndex = (i % #modes) + 1 end
-        end
-        r.matchMode = modes[nextIndex]
-        RefreshEditor()
+        if r then r.enabled = v end
+        AR:RefreshUI()
     end)
-    modeBtn:SetPoint("TOPLEFT", modeLbl, "BOTTOMLEFT", 0, -2)
-    modeBtn.Refresh = function()
+    enabledSwitch:SetPoint("TOPLEFT", enabledLbl, "BOTTOMLEFT", 0, -10)
+
+    inputs[#inputs + 1] = Input(editor, 0, -82, CONTENT_W, "Keywords", "comma separated  ·  empty = any message",
+        field("keywords"), setField("keywords"), "e.g.  inv, invite")
+
+    FieldLabel(editor, 0, -138, "Match keywords as")
+    local modeOptions = {}
+    for _, m in ipairs(AR.MATCH_MODES) do modeOptions[#modeOptions + 1] = { value = m, label = MODE_SHORT[m] } end
+    local mode = Segmented(editor, 0, -156, CONTENT_W, modeOptions, function(value)
         local r = CurrentRule()
-        modeBtn:SetText(r and AR.MATCH_MODE_LABELS[r.matchMode or "contains"] or "")
-    end
-    AddTooltip(modeBtn, "Click to switch between match modes.\n\n\"Whole word\" stops \"inv\" from matching \"inventory\".")
-    editor.mode = modeBtn
+        if r then r.matchMode = value end
+        AR:RefreshUI()
+    end)
 
-    editor.senders = Edit(ed, "Only reply to  |cffaaaaaa(comma separated, empty = everyone)|r", x, -388, 380,
-        field("senders"), setField("senders", true),
-        "Restrict this rule to specific people: Name, Name-Realm or BattleTag (Name#1234).\n\nPeople listed here are answered even if you ignore friends, guild or group members. The block list still wins.")
+    inputs[#inputs + 1] = Input(editor, 0, -198, CONTENT_W, "Only reply to",
+        "Name, Name-Realm or BattleTag  ·  empty = everyone  ·  overrides ignore filters",
+        field("senders"), setField("senders"), "everyone")
 
-    editor.reply = Edit(ed, "Reply", x, -432, 380, field("reply"), function(v)
-        setField("reply")(v)
-        editor.counter.Refresh()
-    end, "Placeholders:\n  %n  their name\n  %N  their full name (with realm)\n  %p  your name\n  %z  your current zone\n  %t  current time (HH:MM)")
-    editor.reply:SetMaxLetters(255)
+    local reply = Input(editor, 0, -254, CONTENT_W, "Reply", "%n their name  ·  %p you  ·  %z zone  ·  %t time",
+        field("reply"), setField("reply"))
+    reply:SetMaxLetters(255)
+    inputs[#inputs + 1] = reply
 
-    local counter = ed:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-    counter:SetPoint("TOPLEFT", editor.reply, "BOTTOMLEFT", -6, -4)
-    counter.Refresh = function()
+    local counter = Text(editor, 12, C.faint)
+    counter:SetPoint("BOTTOMRIGHT", reply.box, "TOPRIGHT", 0, 6)
+    counter:SetJustifyH("RIGHT")
+
+    local noRule = Text(body, 13, C.faint)
+    noRule:SetPoint("TOPLEFT", editor, "TOPLEFT", 0, -30)
+    noRule:SetText("Select a rule to edit it.")
+
+    AddRefresher(function()
         local r = CurrentRule()
-        local len = #(AR.db.prefix or "") + #((r and r.reply) or "")
-        counter:SetText(("%d / 255 characters (incl. prefix, before placeholders). %%n = their name, %%p = you, %%z = zone, %%t = time"):format(len))
+        editor:SetShown(r ~= nil)
+        noRule:SetShown(r == nil)
+        if not r then return end
+        for _, eb in ipairs(inputs) do
+            if not eb:HasFocus() then eb.Refresh() end
+        end
+        enabledSwitch:SetValue(r.enabled, true)
+        mode:SetValue(r.matchMode or "contains")
+        local len = #(AR.db.prefix or "") + #(r.reply or "")
+        counter:SetText(("%d / 255"):format(len))
+        counter:SetTextColor(1, 1, 1, len > 255 and 0.9 or 0.38)
+    end)
+
+    -- Re-fill the inputs when another rule is shown, even if one had focus.
+    AddRefresher(function()
+        local r = CurrentRule()
+        if editor.lastRule ~= r then
+            editor.lastRule = r
+            for _, eb in ipairs(inputs) do eb:ClearFocus(); eb.Refresh() end
+        end
+    end)
+end
+
+---------------------------------------------------------------------------
+-- Other pages
+---------------------------------------------------------------------------
+
+local function BuildFiltersPage()
+    local body = NewPage("filters", "Filters", "Decide when to stay quiet, and who never gets an automatic reply.")
+    local y = 0
+    local _, h = SectionHeader(body, "When to reply", y); y = y - h
+    y = AddToggleRows(body, y, {
+        DBToggle("Only reply while I'm AFK or DND", "onlyWhenAway", "Stay silent unless you're flagged /afk or /dnd."),
+        DBToggle("Don't reply while I'm in combat", "skipInCombat"),
+    })
+    y = y - 18
+    _, h = SectionHeader(body, "Who to ignore", y); y = y - h
+    y = AddToggleRows(body, y, {
+        DBToggle("Friends", "ignoreFriends"),
+        DBToggle("Battle.net friends", "ignoreBNetFriends", "Also blocks Battle.net whispers, which only come from Battle.net friends."),
+        DBToggle("Guild members", "ignoreGuild"),
+        DBToggle("Party and raid members", "ignoreGroup"),
+    })
+    y = y - 18
+    _, h = SectionHeader(body, "Never reply to", y); y = y - h
+    local eb = Input(body, 0, y, CONTENT_W, "Names", "comma separated  ·  always wins over every rule",
+        function() return AR.db.blocklist end,
+        function(v) AR.db.blocklist = v end,
+        "e.g.  Spammer, Annoying-Realm, Someone#1234")
+    AddRefresher(function() if not eb:HasFocus() then eb.Refresh() end end)
+end
+
+local function BuildChannelsPage()
+    local body = NewPage("channels", "Channels", "Where AutoResponder listens. Replies are always sent as a private whisper.")
+    local rows = {}
+    for _, ch in ipairs(AR.CHANNELS) do
+        local key = ch.key
+        rows[#rows + 1] = {
+            label = ch.label,
+            get = function() return AR.db.channels[key] end,
+            set = function(v) AR.db.channels[key] = v end,
+        }
     end
-    editor.counter = counter
+    AddToggleRows(body, 0, rows)
+end
+
+local function BuildSettingsPage()
+    local body = NewPage("settings", "Settings")
+    local y = 0
+    local _, h = SectionHeader(body, "Interface", y); y = y - h
+    y = AddToggleRows(body, y, {
+        DBToggle("Tell me in chat when a reply is sent", "notify"),
+        {
+            label = "Show minimap button", desc = "Also: /ar minimap",
+            get = function() return not AR.db.minimap.hide end,
+            set = function(v) AR.db.minimap.hide = not v; AR:UpdateMinimapButton() end,
+        },
+    })
+    y = y - 18
+    _, h = SectionHeader(body, "Replies", y); y = y - h - 4
+    local cd = Input(body, 0, y, 120, "Cooldown per person", "seconds  ·  minimum 10, prevents reply loops",
+        function() return tostring(AR.db.cooldown or 300) end,
+        function(v) AR.db.cooldown = tonumber(v) or 0 end)
+    cd:SetNumeric(true)
+    y = y - 62
+    local prefix = Input(body, 0, y, 240, "Reply prefix", "added to every reply  ·  messages starting with it are never answered",
+        function() return AR.db.prefix end,
+        function(v) AR.db.prefix = v; AR:RefreshUI() end)
+    AddRefresher(function()
+        if not cd:HasFocus() then cd.Refresh() end
+        if not prefix:HasFocus() then prefix.Refresh() end
+    end)
+end
+
+local function BuildTestPage()
+    local body = NewPage("test", "Test a message", "See which rule would answer, and what it would say. Nothing is sent.")
+    local name = Input(body, 0, 0, 220, "From", nil, nil, nil, "e.g.  Bob or Bob-Realm")
+    local msg = Input(body, 240, 0, CONTENT_W - 240, "Message", nil, nil, nil, "e.g.  can I get an inv?")
+
+    local resultBox = CreateFrame("Frame", nil, body)
+    resultBox:SetPoint("TOPLEFT", 0, -112)
+    resultBox:SetSize(CONTENT_W, 110)
+    Fill(resultBox, { 0, 0, 0, 0.25 })
+    Border(resultBox, C.line)
+    local resultBar = resultBox:CreateTexture(nil, "ARTWORK")
+    resultBar:SetPoint("TOPLEFT")
+    resultBar:SetPoint("BOTTOMLEFT")
+    resultBar:SetWidth(3)
+    resultBar:Hide()
+    local title = Text(resultBox, 14, C.text)
+    title:SetPoint("TOPLEFT", 16, -16)
+    title:SetText("Type a name and a message, then click Test.")
+    local detail = Text(resultBox, 13, C.dim)
+    detail:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -10)
+    detail:SetPoint("RIGHT", -16, 0)
+    detail:SetWordWrap(true)
+    detail:SetJustifyV("TOP")
+
+    local function RunTest()
+        local n = strtrim(name:GetText() or "")
+        local m = msg:GetText() or ""
+        if n == "" or m == "" then
+            title:SetText("Fill in both a name and a message.")
+            detail:SetText("")
+            resultBar:Hide()
+            return
+        end
+        local rule, result = AR:Test(n, m)
+        resultBar:Show()
+        if rule then
+            resultBar:SetColorTexture(C.accent[1], C.accent[2], C.accent[3], 1)
+            title:SetText(("Rule \"%s\" would reply:"):format(rule.name))
+            detail:SetText(result)
+        else
+            resultBar:SetColorTexture(C.danger[1], C.danger[2], C.danger[3], 1)
+            title:SetText("No reply.")
+            detail:SetText("Because " .. result .. ".")
+        end
+    end
+
+    local btn = Btn(body, "Test", 100, RunTest, true)
+    btn:SetPoint("TOPLEFT", 0, -66)
+    msg:SetScript("OnEnterPressed", function(self) self:ClearFocus(); RunTest() end)
+    name:SetScript("OnTabPressed", function() msg:SetFocus() end)
+end
+
+---------------------------------------------------------------------------
+-- Window, sidebar
+---------------------------------------------------------------------------
+
+local function NavButton(sidebar, index, key, label)
+    local b = CreateFrame("Button", nil, sidebar)
+    b:SetSize(SIDEBAR_W, 36)
+    b:SetPoint("TOPLEFT", 0, -84 - (index - 1) * 36)
+    b.key = key
+    local hover = Fill(b, { 1, 1, 1, 0.03 }, "BACKGROUND", 1)
+    hover:Hide()
+    local glow = AccentGlow(b)
+    glow:SetAllPoints()
+    local bar = b:CreateTexture(nil, "ARTWORK")
+    bar:SetColorTexture(C.accent[1], C.accent[2], C.accent[3], 1)
+    bar:SetPoint("TOPLEFT")
+    bar:SetPoint("BOTTOMLEFT")
+    bar:SetWidth(3)
+    local text = Text(b, 14, C.dim)
+    text:SetPoint("LEFT", 22, 0)
+    text:SetText(label)
+
+    function b:SetActive(on)
+        self.active = on
+        glow:SetShown(on)
+        bar:SetShown(on)
+        if on then text:SetTextColor(1, 1, 1, 0.95) else text:SetTextColor(C.dim[1], C.dim[2], C.dim[3], C.dim[4]) end
+    end
+    b:SetScript("OnClick", function() ShowPage(key) end)
+    b:SetScript("OnEnter", function(self)
+        hover:Show()
+        if not self.active then text:SetTextColor(1, 1, 1, 0.8) end
+    end)
+    b:SetScript("OnLeave", function(self)
+        hover:Hide()
+        self:SetActive(self.active)
+    end)
+    navButtons[#navButtons + 1] = b
+    return b
+end
+
+local function CloseButton(parent)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetSize(28, 28)
+    b:SetPoint("TOPRIGHT", -10, -10)
+    local lines = {}
+    for i, angle in ipairs({ 45, -45 }) do
+        local t = b:CreateTexture(nil, "ARTWORK")
+        t:SetColorTexture(1, 1, 1, 1)
+        t:SetSize(14, 1.5)
+        t:SetPoint("CENTER")
+        t:SetRotation(math.rad(angle))
+        t:SetAlpha(0.5)
+        lines[i] = t
+    end
+    b:SetScript("OnEnter", function() for _, t in ipairs(lines) do t:SetAlpha(0.95) end end)
+    b:SetScript("OnLeave", function() for _, t in ipairs(lines) do t:SetAlpha(0.5) end end)
+    b:SetScript("OnClick", function() parent:Hide() end)
+    return b
 end
 
 local function CreateMainFrame()
-    local ok, f = pcall(CreateFrame, "Frame", "AutoResponderFrame", UIParent, "BasicFrameTemplateWithInset")
-    if not ok then
-        f = CreateFrame("Frame", "AutoResponderFrame", UIParent, "BackdropTemplate")
-        f:SetBackdrop({
-            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
-            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
-            tile = true, tileSize = 32, edgeSize = 32,
-            insets = { left = 8, right = 8, top = 8, bottom = 8 },
-        })
-        local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
-        close:SetPoint("TOPRIGHT", -4, -4)
-    end
-    f:SetSize(740, 524)
+    ResolveFont()
+
+    local f = CreateFrame("Frame", "AutoResponderFrame", UIParent)
+    frame = f
+    f:SetSize(WIN_W, WIN_H)
     f:SetPoint("CENTER")
     f:SetFrameStrata("DIALOG")
+    f:SetToplevel(true)
     f:SetMovable(true)
     f:SetClampedToScreen(true)
     f:EnableMouse(true)
@@ -345,26 +829,99 @@ local function CreateMainFrame()
     f:SetScript("OnDragStart", f.StartMoving)
     f:SetScript("OnDragStop", f.StopMovingOrSizing)
     f:SetScript("OnShow", function() AR:RefreshUI() end)
+    Fill(f, C.bg)
+    Border(f, { 1, 1, 1, 0.08 })
 
-    if f.TitleText then
-        f.TitleText:SetText("AutoResponder")
-    else
-        local t = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        t:SetPoint("TOP", 0, -8)
-        t:SetText("AutoResponder")
-    end
+    -- Sidebar
+    local sidebar = CreateFrame("Frame", nil, f)
+    sidebar:SetPoint("TOPLEFT")
+    sidebar:SetPoint("BOTTOMLEFT")
+    sidebar:SetWidth(SIDEBAR_W)
+    Fill(sidebar, C.sidebar)
+    local edge = sidebar:CreateTexture(nil, "BORDER")
+    edge:SetColorTexture(C.line[1], C.line[2], C.line[3], C.line[4])
+    edge:SetPoint("TOPRIGHT")
+    edge:SetPoint("BOTTOMRIGHT")
+    edge:SetWidth(1)
 
-    local hint = f:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-    hint:SetPoint("BOTTOMLEFT", 16, 12)
-    hint:SetText("Test a rule without sending anything: /ar test <name> <message>")
+    local icon = sidebar:CreateTexture(nil, "ARTWORK")
+    icon:SetTexture("Interface\\Icons\\INV_Letter_15")
+    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    icon:SetSize(28, 28)
+    icon:SetPoint("TOPLEFT", 20, -24)
+    local title = Text(sidebar, 17, C.text)
+    title:SetPoint("TOPLEFT", icon, "TOPRIGHT", 10, 1)
+    title:SetText("AutoResponder")
+    local version = Text(sidebar, 11, C.faint)
+    version:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -3)
+    local v = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON_NAME, "Version")
+    version:SetText((v and not v:find("@", 1, true)) and v or "development")
 
-    frame = f
-    BuildGeneral(f)
-    BuildRules(f)
+    NavButton(sidebar, 1, "rules", "Rules")
+    NavButton(sidebar, 2, "filters", "Filters")
+    NavButton(sidebar, 3, "channels", "Channels")
+    NavButton(sidebar, 4, "settings", "Settings")
+    NavButton(sidebar, 5, "test", "Test a message")
+
+    -- Master switch at the bottom of the sidebar
+    local master = CreateFrame("Frame", nil, sidebar)
+    master:SetPoint("BOTTOMLEFT", 0, 0)
+    master:SetSize(SIDEBAR_W - 1, 78)
+    local masterLine = master:CreateTexture(nil, "BORDER")
+    masterLine:SetColorTexture(C.line[1], C.line[2], C.line[3], C.line[4])
+    masterLine:SetPoint("TOPLEFT")
+    masterLine:SetPoint("TOPRIGHT")
+    masterLine:SetHeight(1)
+    local masterLbl = Text(master, 14, C.text)
+    masterLbl:SetPoint("TOPLEFT", 20, -20)
+    masterLbl:SetText("Auto replies")
+    local masterSwitch = Switch(master, function(on)
+        AR.db.enabled = on
+        AR:RefreshUI()
+    end)
+    masterSwitch:SetPoint("TOPRIGHT", -18, -18)
+    local status = Text(master, 12, C.dim)
+    status:SetPoint("TOPLEFT", masterLbl, "BOTTOMLEFT", 0, -8)
+    AddRefresher(function()
+        masterSwitch:SetValue(AR.db.enabled, true)
+        if not AR.db.enabled then
+            status:SetText("Off")
+        elseif AR.db.onlyWhenAway then
+            status:SetText("On  ·  only while AFK/DND")
+        else
+            status:SetText("On")
+        end
+    end)
+
+    -- Content area
+    local content = CreateFrame("Frame", nil, f)
+    content:SetPoint("TOPLEFT", SIDEBAR_W, 0)
+    content:SetPoint("BOTTOMRIGHT")
+    f.content = content
+    CloseButton(f)
+
+    BuildRulesPage()
+    BuildFiltersPage()
+    BuildChannelsPage()
+    BuildSettingsPage()
+    BuildTestPage()
+    ShowPage(currentPage)
 
     tinsert(UISpecialFrames, "AutoResponderFrame") -- close with Escape
     f:Hide()
-    return f
+end
+
+---------------------------------------------------------------------------
+-- Public functions used by Core.lua and MinimapButton.lua
+---------------------------------------------------------------------------
+
+function AR:RefreshUI()
+    if not self.db then return end
+    self:UpdateMinimapButton()
+    if not frame then return end
+    if selected > #self.db.rules then selected = #self.db.rules end
+    if selected < 1 then selected = 1 end
+    for _, fn in ipairs(refreshers) do fn() end
 end
 
 function AR:ToggleUI()
@@ -386,7 +943,10 @@ do
     local desc = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
     desc:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     desc:SetText("Automatic replies to whispers and chat messages. Type /ar in chat, or click below.")
-    local open = Button(panel, "Open AutoResponder settings", 220, function()
+    local open = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    open:SetSize(220, 24)
+    open:SetText("Open AutoResponder settings")
+    open:SetScript("OnClick", function()
         if SettingsPanel and SettingsPanel:IsShown() then HideUIPanel(SettingsPanel) end
         if not frame or not frame:IsShown() then AR:ToggleUI() end
     end)
