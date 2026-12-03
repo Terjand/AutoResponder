@@ -3,3 +3,5 @@ package-as: AutoResponder
 ignore:
   - README.md
   - .github
+  - media/icon.png
+  - tools
