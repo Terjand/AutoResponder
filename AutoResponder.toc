@@ -5,6 +5,7 @@
 ## SavedVariables: AutoResponderDB
 ## IconTexture: Interface\Icons\INV_Letter_15
 ## AddonCompartmentFunc: AutoResponder_OnAddonCompartmentClick
+## X-Wago-ID: rNkgojNa
 
 Core.lua
 Options.lua
